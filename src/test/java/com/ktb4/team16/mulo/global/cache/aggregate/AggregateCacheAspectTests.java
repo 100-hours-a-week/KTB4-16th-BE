@@ -65,7 +65,7 @@ class AggregateCacheAspectTests {
         });
         when(records.countActiveRecordsAtPlaces(any(), any())).thenAnswer(invocation -> (long) databaseValue.get());
         when(records.findOldestActiveCreatedAtAtPlaces(any(), any())).thenReturn(Optional.empty());
-        AspectJProxyFactory factory = new AspectJProxyFactory(new PlaceService(records));
+        AspectJProxyFactory factory = new AspectJProxyFactory(new PlaceService(records, clock));
         factory.addAspect(aspect);
         TransactionInterceptor interceptor = new TransactionInterceptor();
         interceptor.setTransactionManager(transactions);

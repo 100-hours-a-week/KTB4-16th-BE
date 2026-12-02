@@ -3,6 +3,7 @@ package com.ktb4.team16.mulo.record.repository;
 import com.ktb4.team16.mulo.place.dto.MyPlaceMarkerResponse;
 import com.ktb4.team16.mulo.place.dto.response.AllRecordMarkerResponse;
 import com.ktb4.team16.mulo.place.dto.PopularTrackAggregateDto;
+import com.ktb4.team16.mulo.place.dto.response.PopularMapClusterMarkerResponse;
 import com.ktb4.team16.mulo.record.dto.response.MyPlaceRecordResponseDto;
 import com.ktb4.team16.mulo.record.dto.response.RecordRegionGroupResponse;
 import com.ktb4.team16.mulo.record.dto.NearbyTrackCandidateDto;
@@ -21,6 +22,25 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface RecordRepository extends JpaRepository<Record, Long> {
+
+    // 화면 경계의 장소는 개별 마커, 격자 마커, 격자 클릭에 모두 포함한다.
+    String POPULAR_VIEWPORT_FILTER = """
+            AND p.latitude BETWEEN :swLat AND :neLat
+            AND p.longitude BETWEEN :swLng AND :neLng
+        """;
+    String POPULAR_TRACK_SELECT = """
+        SELECT new com.ktb4.team16.mulo.place.dto.PopularTrackAggregateDto(
+            m.musicTrackId, m.title, m.artistName, COUNT(r), MAX(r.createdAt), m.externalUrl
+        )
+        FROM Record r
+        JOIN r.musicTrack m
+        """;
+    String POPULAR_TRACK_FILTER_AND_RANK = """
+            AND r.deletedAt IS NULL
+            AND r.createdAt >= :createdAtFrom
+        GROUP BY m.musicTrackId, m.title, m.artistName, m.externalUrl
+        ORDER BY COUNT(r) DESC, MAX(r.createdAt) DESC, m.musicTrackId ASC
+        """;
 
     /** 탈퇴 사용자의 활성 기록만 일괄 소프트 삭제해 기존 삭제 시각을 보존한다. */
     @Modifying
@@ -203,8 +223,7 @@ public interface RecordRepository extends JpaRepository<Record, Long> {
         JOIN r.place p
         WHERE r.deletedAt IS NULL
             AND r.createdAt >= :createdAtFrom
-            AND p.latitude BETWEEN :swLat AND :neLat
-            AND p.longitude BETWEEN :swLng AND :neLng
+        """ + POPULAR_VIEWPORT_FILTER + """
         GROUP BY p.placeId, p.legalDongCode, p.legalDongName, p.latitude, p.longitude
         """)
     List<AllRecordMarkerResponse> findAllRecordMarkersInBounds(
@@ -215,20 +234,69 @@ public interface RecordRepository extends JpaRepository<Record, Long> {
             @Param("createdAtFrom") LocalDateTime createdAtFrom
     );
 
-    @Query("""
-        SELECT new com.ktb4.team16.mulo.place.dto.PopularTrackAggregateDto(
-            m.musicTrackId, m.title, m.artistName, COUNT(r), MAX(r.createdAt), m.externalUrl
-        )
-        FROM Record r
-        JOIN r.musicTrack m
+    // 각 장소가 대표 좌표에 한 번만 반영되도록 활성 기록을 장소별로 먼저 집계한다.
+    @Query(value = """
+        SELECT
+            FLOOR(coords.latitude * CAST(:cellsPerDegree AS DECIMAL(8, 5))) AS cluster_row,
+            FLOOR(coords.longitude * CAST(:cellsPerDegree AS DECIMAL(8, 5))) AS cluster_column,
+            AVG(coords.latitude), AVG(coords.longitude), COUNT(*), SUM(coords.record_count)
+        FROM (
+            SELECT p.latitude, p.longitude, COUNT(*) AS record_count
+            FROM places p
+            JOIN records r ON r.place_id = p.place_id
+            WHERE r.deleted_at IS NULL
+                AND r.created_at >= :createdAtFrom
+        """ + POPULAR_VIEWPORT_FILTER + """
+            GROUP BY p.place_id, p.latitude, p.longitude
+        ) coords
+        GROUP BY cluster_row, cluster_column
+        ORDER BY cluster_row, cluster_column
+        """, nativeQuery = true)
+    List<Object[]> findPopularMapClusterRows(
+            @Param("swLat") BigDecimal swLat,
+            @Param("swLng") BigDecimal swLng,
+            @Param("neLat") BigDecimal neLat,
+            @Param("neLng") BigDecimal neLng,
+            @Param("cellsPerDegree") BigDecimal cellsPerDegree,
+            @Param("createdAtFrom") LocalDateTime createdAtFrom
+    );
+
+    /** DB 숫자 타입으로 반환한 격자 집계를 마커 응답 필드로 변환한다. */
+    default List<PopularMapClusterMarkerResponse> findPopularMapClusters(
+            BigDecimal swLat, BigDecimal swLng, BigDecimal neLat, BigDecimal neLng,
+            BigDecimal cellsPerDegree, LocalDateTime createdAtFrom
+    ) {
+        return findPopularMapClusterRows(swLat, swLng, neLat, neLng, cellsPerDegree, createdAtFrom).stream()
+                .map(row -> new PopularMapClusterMarkerResponse(
+                        ((Number) row[0]).intValue(), ((Number) row[1]).intValue(),
+                        (BigDecimal) row[2], (BigDecimal) row[3],
+                        ((Number) row[4]).longValue(), ((Number) row[5]).longValue()))
+                .toList();
+    }
+
+    @Query(POPULAR_TRACK_SELECT + """
         WHERE r.place.placeId IN :placeIds
-            AND r.deletedAt IS NULL
-            AND r.createdAt >= :createdAtFrom
-        GROUP BY m.musicTrackId, m.title, m.artistName, m.externalUrl
-        ORDER BY COUNT(r) DESC, MAX(r.createdAt) DESC, m.musicTrackId ASC
-        """)
+        """ + POPULAR_TRACK_FILTER_AND_RANK)
     List<PopularTrackAggregateDto> findPopularTrackAggregates(
             @Param("placeIds") List<Long> placeIds,
+            @Param("createdAtFrom") LocalDateTime createdAtFrom
+    );
+
+    // 상단과 오른쪽 격자 경계는 다음 격자에 속하므로 클릭 집계에서 제외한다.
+    @Query(POPULAR_TRACK_SELECT + """
+        JOIN r.place p
+        WHERE p.latitude >= :cellSwLat AND p.latitude < :cellNeLat
+            AND p.longitude >= :cellSwLng AND p.longitude < :cellNeLng
+        """ + POPULAR_VIEWPORT_FILTER + POPULAR_TRACK_FILTER_AND_RANK)
+    List<PopularTrackAggregateDto> findPopularTrackAggregatesInCluster(
+            @Param("swLat") BigDecimal swLat,
+            @Param("swLng") BigDecimal swLng,
+            @Param("neLat") BigDecimal neLat,
+            @Param("neLng") BigDecimal neLng,
+            @Param("cellSwLat") BigDecimal cellSwLat,
+            @Param("cellSwLng") BigDecimal cellSwLng,
+            @Param("cellNeLat") BigDecimal cellNeLat,
+            @Param("cellNeLng") BigDecimal cellNeLng,
             @Param("createdAtFrom") LocalDateTime createdAtFrom
     );
 

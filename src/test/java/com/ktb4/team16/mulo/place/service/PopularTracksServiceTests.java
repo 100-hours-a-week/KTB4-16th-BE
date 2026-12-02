@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.ktb4.team16.mulo.place.dto.PopularTrackAggregateDto;
 import com.ktb4.team16.mulo.place.dto.PopularTracksResponseDto;
 import com.ktb4.team16.mulo.record.repository.RecordRepository;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -19,7 +20,7 @@ import org.mockito.ArgumentCaptor;
 class PopularTracksServiceTests {
 
     private final RecordRepository recordRepository = mock(RecordRepository.class);
-    private final PlaceService placeService = new PlaceService(recordRepository);
+    private final PlaceService placeService = new PlaceService(recordRepository, Clock.systemDefaultZone());
 
     /** 기존 전체 집계의 부분합으로 건수를 구하고 별도 COUNT 조회를 생략하는지 검증한다. */
     @Test

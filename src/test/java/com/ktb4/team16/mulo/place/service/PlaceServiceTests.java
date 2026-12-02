@@ -11,6 +11,7 @@ import com.ktb4.team16.mulo.place.dto.request.MapBoundsQuery;
 import com.ktb4.team16.mulo.place.dto.response.AllRecordMarkerResponse;
 import com.ktb4.team16.mulo.record.repository.RecordRepository;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,7 @@ class PlaceServiceTests {
             new MapBoundsQuery(SW_LAT, SW_LNG, NE_LAT, NE_LNG);
 
     private final RecordRepository recordRepository = mock(RecordRepository.class);
-    private final PlaceService placeService = new PlaceService(recordRepository);
+    private final PlaceService placeService = new PlaceService(recordRepository, Clock.systemDefaultZone());
 
     @Test
     void returnsAllRecordMarkersFromRepository() {
